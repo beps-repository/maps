@@ -4,13 +4,14 @@
     <meta charset="utf-8">
     <title>Mappa con Cluster</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    
-    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.css" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.Default.css" />
 
-    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
-    <script src="https://unpkg.com/leaflet.markercluster/dist/leaflet.markercluster.js"></script>
+    <!-- Versioni fissate, come nell'iframe del sito Beps (prima erano senza versione) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 
     <style>
         #map {
@@ -55,11 +56,25 @@
         .leaflet-overlay-pane path {
             display: none !important;
         }
+        /* Avviso visibile se i negozi non si caricano (prima l'errore restava solo in console) */
+        .map-error {
+            position: absolute;
+            top: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1000;
+            background: #fff;
+            border-left: 4px solid #e10b17;
+            padding: 6px 10px;
+            font: 13px/1.4 sans-serif;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+            max-width: 90%;
+        }
     </style>
 </head>
 <body>
 
-    <div id="map"></div>
+    <div id="map" style="position: relative;"></div>
 <script>
   // Domini ammessi come REFERRER quando la pagina è aperta direttamente
   const allowedDomains = [
@@ -68,73 +83,96 @@
   ];
 
   // Controllo se la pagina è direttamente aperta (NON in iframe)
-  const isDirectAccess = (window.location === window.parent.location);
+  const isDirectAccess = (window.self === window.top);
 
   // Controllo se il referrer è valido
   const isAllowedReferrer =
     document.referrer &&
     allowedDomains.some(domain => document.referrer.includes(domain));
 
-  // Controllo se l'iframe è caricato dentro Google Sites (informativo, non blocca)
-  const isGoogleSites =
-    (window.location !== window.parent.location) && (window.parent !== window);
-
-  // Se è accesso diretto e il referrer non è consentito, blocca l’accesso
-  if (isDirectAccess && !isAllowedReferrer) {
+  // Se è accesso diretto e il referrer non è consentito, blocca l'accesso
+  const accessAllowed = !(isDirectAccess && !isAllowedReferrer);
+  if (!accessAllowed) {
     document.body.innerHTML = "<h1>Accesso Negato</h1>";
   } else {
-    console.log("Accesso consentito da:", document.referrer || "Iframe senza referrer", {
-      isDirectAccess,
-      isGoogleSites
-    });
+    console.log("Accesso consentito da:", document.referrer || "Iframe senza referrer",
+                { isDirectAccess, origin: window.location.origin });
   }
 </script>
 
     <script>
+        if (accessAllowed) {
+
         const PROXY_URL = "https://europe-west1-server-tile-beps.cloudfunctions.net/proxyMapTilerCsv";
 
+        function showMapError(text) {
+            const box = document.createElement("div");
+            box.className = "map-error";
+            box.textContent = text;
+            document.getElementById("map").appendChild(box);
+        }
+
         async function fetchStoreData() {
+            let response;
             try {
-                const response = await fetch(`${PROXY_URL}?type=csv`);
-                if (!response.ok) {
-                    throw new Error(`Errore HTTP: ${response.status}`);
-                }
-                const csvText = await response.text();
-
-                function parseCSV(csvText) {
-                    const rows = [];
-                    const lines = csvText.split("\n");
-                    lines.forEach((line) => {
-                        const regex = /(?:,|^)(?:"([^"]*)"|([^",]*))/g;
-                        const row = [];
-                        let match;
-                        while ((match = regex.exec(line)) !== null) {
-                            row.push(match[1] || match[2]);
-                        }
-                        rows.push(row);
-                    });
-                    return rows;
-                }
-
-                const rows = parseCSV(csvText);
-
-                if (rows.length < 2) {
-                    console.error("Errore: Il CSV ricevuto non contiene dati.");
-                    return [];
-                }
-
-                return rows.slice(1).map(cols => ({
-                    name: cols[5]?.trim() || "Sconosciuto",
-                    lat: parseFloat(cols[38]?.trim()),
-                    lng: parseFloat(cols[39]?.trim()),
-                    link: cols[41]?.trim() || "#",
-                    include: cols[40]?.trim() === "1",
-                    region: cols[42]?.trim() || "Sconosciuto"
-                })).filter(store => store.include && !isNaN(store.lat) && !isNaN(store.lng));
+                response = await fetch(`${PROXY_URL}?type=csv`);
             } catch (error) {
-                console.error("Errore nel caricamento dei dati:", error);
+                // Un errore di rete qui, con il proxy raggiungibile, di solito e' CORS:
+                // il proxy non accetta richieste dall'origin in cui gira l'iframe.
+                console.error("Richiesta al proxy bloccata (probabile CORS). Origin di questa pagina:",
+                              window.location.origin, error);
+                showMapError("Negozi non caricati: richiesta al proxy bloccata (origin " + window.location.origin + ").");
                 return [];
             }
+
+            if (!response.ok) {
+                console.error(`Errore HTTP dal proxy: ${response.status}`);
+                showMapError("Negozi non caricati: il proxy ha risposto con errore " + response.status + ".");
+                return [];
+            }
+
+            const csvText = await response.text();
+
+            function parseCSV(csvText) {
+                const rows = [];
+                const lines = csvText.split(/\r?\n/);
+                lines.forEach((line) => {
+                    if (!line.trim()) return;
+                    const regex = /(?:,|^)(?:"([^"]*)"|([^",]*))/g;
+                    const row = [];
+                    let match;
+                    while ((match = regex.exec(line)) !== null) {
+                        row.push(match[1] || match[2]);
+                        if (regex.lastIndex === match.index) regex.lastIndex++;
+                    }
+                    rows.push(row);
+                });
+                return rows;
+            }
+
+            const rows = parseCSV(csvText);
+
+            if (rows.length < 2) {
+                console.error("Errore: Il CSV ricevuto non contiene dati.", csvText.slice(0, 300));
+                showMapError("Negozi non caricati: il CSV ricevuto è vuoto.");
+                return [];
+            }
+
+            const stores = rows.slice(1).map(cols => ({
+                name: cols[5]?.trim() || "Sconosciuto",
+                lat: parseFloat(cols[38]?.trim()),
+                lng: parseFloat(cols[39]?.trim()),
+                link: cols[41]?.trim() || "#",
+                include: cols[40]?.trim() === "1",
+                region: cols[42]?.trim() || "Sconosciuto"
+            })).filter(store => store.include && !isNaN(store.lat) && !isNaN(store.lng));
+
+            console.log(`CSV: ${rows.length - 1} righe, ${stores.length} negozi validi.`);
+            if (stores.length === 0) {
+                console.error("Nessun negozio valido: controllare le colonne 38-42 del foglio. Intestazioni:", rows[0]);
+                showMapError("Negozi non caricati: nessuna riga valida nel CSV (colonne spostate?).");
+            }
+            return stores;
         }
 
         const map = L.map('map').setView([45.5, 10.5], 6.8);
@@ -168,12 +206,12 @@
                 })
             });
 
-            stores.forEach(store => {
-                const customIcon = L.icon({
-                    iconUrl: "https://www.beps.it/pub/media/beps/Logo_48x48.png",
-                    iconSize: [40, 40]
-                });
+            const customIcon = L.icon({
+                iconUrl: "https://www.beps.it/pub/media/beps/Logo_48x48.png",
+                iconSize: [40, 40]
+            });
 
+            stores.forEach(store => {
                 const marker = L.marker([store.lat, store.lng], { icon: customIcon })
                     .bindPopup(`
                         <b>${store.name}</b><br>
@@ -188,13 +226,15 @@
             map.addLayer(markers);
             if (stores.length > 0) {
                 const group = L.featureGroup(stores.map(s => L.marker([s.lat, s.lng])));
-                map.fitBounds(group.getBounds());
+                map.fitBounds(group.getBounds(), { padding: [30, 30], maxZoom: 12 });
             } else {
                 map.setView([45.4642, 9.1900], 6);
             }
         }
 
         loadMarkers();
+
+        } // fine if (accessAllowed)
     </script>
 
 </body>
